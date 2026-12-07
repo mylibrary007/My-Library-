@@ -2570,6 +2570,23 @@
             document.getElementById("ownerPassword").value = demo.password || "123456";
         }
 
+        window.runInstantDemoLogin = function() {
+            const demo = (CFG && CFG.demoLogin) || { username: "demo", email: "demo@mylibrary.com", password: "123456" };
+            if (typeof window.switchAuthLoginMode === "function") {
+                window.switchAuthLoginMode("email");
+            }
+            const emailEl = document.getElementById("ownerEmail");
+            const passEl = document.getElementById("ownerPassword");
+            if (emailEl) emailEl.value = demo.email || "demo@mylibrary.com";
+            if (passEl) passEl.value = demo.password || "123456";
+            const formEl = document.getElementById("ownerLoginForm");
+            if (formEl && typeof formEl.requestSubmit === "function") {
+                formEl.requestSubmit();
+            } else if (formEl) {
+                formEl.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+            }
+        }
+
 
         /* ==================== DATE HELPERS (STRICTLY DD/MM/YYYY) ==================== */
         function todayIso() {
@@ -3048,6 +3065,7 @@
                         <button type="button" onclick="openRenewalModal(${s.id})" class="btn btn-success btn-xs">Renew</button>
                         <a href="${buildWhatsAppReminderUrl(s)}" target="_blank" rel="noopener noreferrer" class="btn btn-whatsapp btn-xs hindi-text">WhatsApp रिमाइंडर</a>
                         <button type="button" onclick="openLatestReceiptForStudent(${s.id})" class="btn btn-outline btn-xs">Receipt</button>
+                        <button type="button" onclick="vacateStudentSeat(${s.id})" class="btn btn-danger-soft btn-xs">Close Admission</button>
                     </div>
                 </div>
             `).join("");
@@ -4328,6 +4346,11 @@
             preparedReceiptFile = null;
             preparedReceiptCaption = "";
             preparedReceiptPhone = "";
+            const waBtn = document.getElementById("rcptWhatsappBtn");
+            if (waBtn) {
+                waBtn.disabled = false;
+                waBtn.textContent = "📲 WhatsApp पर PDF भेजें";
+            }
             const otherBtn = document.getElementById("rcptOtherShareBtn");
             if (otherBtn) otherBtn.style.display = "none";
             openModal("receiptModal");
@@ -4421,53 +4444,132 @@
             a.remove();
         }
 
+        function buildFastReceiptPdfWithLogo(JsPdfCtor, logoImgEl) {
+            const pdf = new JsPdfCtor({ orientation: "portrait", unit: "mm", format: "a5" });
+            const pageW = pdf.internal.pageSize.getWidth();
+            const margin = 10;
+            const boxW = pageW - margin * 2;
+
+            const safePdfText = (val) => String(val ?? "—")
+                .replace(/₹/g, "Rs. ")
+                .replace(/[^\x20-\x7E]/g, "")
+                .replace(/\s+/g, " ")
+                .trim() || "—";
+
+            pdf.setDrawColor(203, 213, 225);
+            pdf.setFillColor(248, 250, 252);
+            pdf.roundedRect(margin, margin, boxW, 185, 3, 3, "FD");
+
+            pdf.setFillColor(79, 70, 229);
+            pdf.roundedRect(margin + 5, margin + 5, boxW - 10, 24, 2, 2, "F");
+
+            let textStartX = margin + 9;
+            if (logoImgEl && logoImgEl.complete && logoImgEl.naturalWidth > 0) {
+                try {
+                    const c = document.createElement("canvas");
+                    c.width = Math.min(96, logoImgEl.naturalWidth);
+                    c.height = Math.min(96, logoImgEl.naturalHeight);
+                    const ctx = c.getContext("2d");
+                    if (ctx) {
+                        ctx.drawImage(logoImgEl, 0, 0, c.width, c.height);
+                        const dataUrl = c.toDataURL("image/png");
+                        pdf.addImage(dataUrl, "PNG", margin + 8, margin + 8, 16, 16);
+                        textStartX = margin + 27;
+                    }
+                } catch (_) {}
+            }
+
+            pdf.setTextColor(255, 255, 255);
+            pdf.setFont("helvetica", "bold");
+            pdf.setFontSize(12.5);
+            pdf.text(safePdfText(settings.libraryName || "My Library"), textStartX, margin + 15);
+
+            pdf.setFont("helvetica", "normal");
+            pdf.setFontSize(8);
+            const subLine = [settings.subtitle || "SELF-STUDY & READING HUB", settings.phone ? `Ph: ${settings.phone}` : ""]
+                .filter(Boolean).join(" | ");
+            pdf.text(safePdfText(subLine), textStartX, margin + 22);
+
+            pdf.setFont("helvetica", "bold");
+            pdf.setFontSize(8.5);
+            pdf.text("FEE RECEIPT", pageW - margin - 8, margin + 16, { align: "right" });
+
+            let y = margin + 37;
+            if (settings.address) {
+                pdf.setTextColor(71, 85, 105);
+                pdf.setFont("helvetica", "normal");
+                pdf.setFontSize(8.5);
+                pdf.text(`Address: ${safePdfText(settings.address)}`, margin + 7, y);
+                y += 6;
+            }
+
+            const rowEls = document.querySelectorAll("#receiptDetailLines .receipt-row");
+            rowEls.forEach((row, idx) => {
+                const spans = row.querySelectorAll("span, strong");
+                if (spans.length < 2) return;
+                const label = safePdfText(spans[0].textContent);
+                const val = safePdfText(spans[1].textContent);
+
+                if (idx % 2 === 0) {
+                    pdf.setFillColor(241, 245, 249);
+                    pdf.rect(margin + 5, y - 4, boxW - 10, 8, "F");
+                }
+
+                pdf.setFont("helvetica", "normal");
+                pdf.setTextColor(71, 85, 105);
+                pdf.setFontSize(9.5);
+                pdf.text(label, margin + 8, y + 1);
+
+                pdf.setFont("helvetica", "bold");
+                pdf.setTextColor(15, 23, 42);
+                pdf.text(val, pageW - margin - 8, y + 1, { align: "right" });
+                y += 9;
+            });
+
+            y += 4;
+            pdf.setDrawColor(203, 213, 225);
+            pdf.line(margin + 6, y, pageW - margin - 6, y);
+            y += 6;
+            pdf.setFont("helvetica", "bold");
+            pdf.setFontSize(8.5);
+            pdf.setTextColor(79, 70, 229);
+            pdf.text(`UPI ID: ${safePdfText(settings.upiId)}`, margin + 7, y);
+            pdf.setFont("helvetica", "normal");
+            pdf.setTextColor(100, 116, 139);
+            pdf.text("Thank You!", pageW - margin - 7, y, { align: "right" });
+
+            return pdf;
+        }
+
         async function shareReceiptPdf() {
             const receiptEl = document.getElementById("receiptPrintArea");
             const shareBtn = document.getElementById("rcptWhatsappBtn");
             if (!receiptEl || !shareBtn) return;
 
-            const oldLabel = shareBtn.textContent;
+            // Second click: PDF is already generated — now download & open WhatsApp
+            if (preparedReceiptFile) {
+                downloadReceiptFile(preparedReceiptFile);
+                showToast("PDF डाउनलोड हो गई! WhatsApp खुल रहा है — PDF Attach करके भेजें।");
+                openWhatsAppChatWithReceipt(preparedReceiptPhone, preparedReceiptCaption);
+                return;
+            }
+
+            // First click: Generate PDF instantly (with logo if loaded) and stay on modal
             const { phone10, fullCaption } = extractReceiptPhoneAndCaption();
             shareBtn.disabled = true;
-            shareBtn.textContent = "PDF तैयार हो रही है…";
+            shareBtn.textContent = "PDF बन रही है…";
 
             try {
                 const JsPdfCtor = getJsPdfConstructor();
-                if (typeof window.html2canvas !== "function" || !JsPdfCtor) {
+                if (!JsPdfCtor) {
                     throw new Error("PDF library load नहीं हुई।");
                 }
 
-                const canvas = await window.html2canvas(receiptEl, {
-                    scale: 1.5,
-                    logging: false,
-                    backgroundColor: "#ffffff",
-                    useCORS: false,
-                    allowTaint: false,
-                    imageTimeout: 2500,
-                    windowWidth: Math.max(receiptEl.scrollWidth, receiptEl.clientWidth, 350)
-                });
-                const imageData = canvas.toDataURL("image/jpeg", 0.9);
-                const pdf = new JsPdfCtor({ orientation: "portrait", unit: "mm", format: "a4" });
-                const pageWidth = pdf.internal.pageSize.getWidth();
-                const pageHeight = pdf.internal.pageSize.getHeight();
-                const margin = 12;
-                const imageWidth = pageWidth - margin * 2;
-                const imageHeight = (canvas.height * imageWidth) / Math.max(1, canvas.width);
-                const usableHeight = pageHeight - margin * 2;
-                let remainingHeight = imageHeight;
-                let y = margin;
-                pdf.addImage(imageData, "JPEG", margin, y, imageWidth, imageHeight);
-                remainingHeight -= usableHeight;
-                while (remainingHeight > 1) {
-                    pdf.addPage();
-                    y = margin - (imageHeight - remainingHeight);
-                    pdf.addImage(imageData, "JPEG", margin, y, imageWidth, imageHeight);
-                    remainingHeight -= usableHeight;
-                }
+                const logoImgEl = document.querySelector("#rcptLogoBadge img");
+                const pdf = buildFastReceiptPdfWithLogo(JsPdfCtor, logoImgEl);
                 const receiptText = document.getElementById("receiptDetailLines")?.textContent || "";
                 const receiptNo = (receiptText.match(/RCP-[A-Z0-9-]+/i) || ["Receipt"])[0];
 
-                // Extract student name and seat/random label from receipt rows for clean PDF file name
                 let rawStudentName = "Student";
                 let rawSeatLabel = "";
                 document.querySelectorAll("#receiptDetailLines .receipt-row").forEach((row) => {
@@ -4498,23 +4600,20 @@
                 const fileNameParts = [cleanNamePart, cleanSeatPart, cleanReceiptPart].filter(Boolean);
                 const fileName = `${fileNameParts.join("_")}.pdf`;
                 const blob = pdf.output("blob");
-                const file = new File([blob], fileName, { type: "application/pdf" });
-                preparedReceiptFile = file;
+                preparedReceiptFile = new File([blob], fileName, { type: "application/pdf" });
                 preparedReceiptCaption = fullCaption;
                 preparedReceiptPhone = phone10;
 
-                downloadReceiptFile(file);
+                shareBtn.textContent = "✅ अब WhatsApp पर भेजें →";
                 const otherBtn = document.getElementById("rcptOtherShareBtn");
                 if (otherBtn) otherBtn.style.display = "inline-flex";
-                showToast("PDF तुरंत डाउनलोड हो गई! WhatsApp खुल रहा है…");
-                openWhatsAppChatWithReceipt(phone10, fullCaption);
+                showToast("PDF तुरंत तैयार है! भेजने के लिए बटन दोबारा दबाएँ।");
             } catch (err) {
-                console.error("Receipt PDF generation failed, falling back to WhatsApp text:", err);
-                showToast("PDF नहीं बन पाई, लेकिन WhatsApp मैसेज खोला जा रहा है।");
-                openWhatsAppChatWithReceipt(phone10, fullCaption);
+                console.error("Receipt PDF generation failed:", err);
+                shareBtn.textContent = "📲 WhatsApp पर PDF भेजें";
+                showToast(err.message || "PDF नहीं बन पाई। दोबारा कोशिश करें।");
             } finally {
                 shareBtn.disabled = false;
-                shareBtn.textContent = oldLabel || "📲 WhatsApp पर PDF भेजें";
             }
         }
 
