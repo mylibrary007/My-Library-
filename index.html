@@ -1268,9 +1268,18 @@
 
         .action-row {
             display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
-            margin-top: 9px;
+            flex-wrap: nowrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-top: 10px;
+            overflow-x: auto;
+        }
+        .action-row .btn-xs {
+            padding: 6px 9px;
+            font-size: 10.5px;
+            white-space: nowrap;
+            flex: 0 0 auto;
         }
 
         /* ==================== ACCOUNTS GRID ==================== */
@@ -3049,11 +3058,14 @@
 
             listContainer.innerHTML = dueStudents.map(s => `
                 <div class="list-entry ${s.isRandomSeat ? "random-student-card" : ""}">
-                    <div class="tag-row">
-                        <span class="badge ${s.isRandomSeat ? "badge-random" : "badge-indigo"}">${esc(formatSeatLabel(s))}</span>
-                        <strong style="font-size:13px;">${esc(s.name)}</strong>
-                        <span class="badge badge-indigo">${esc(s.shift)}</span>
-                        ${getDueBadge(s)}
+                    <div class="tag-row" style="justify-content:space-between; align-items:center;">
+                        <div style="display:flex; align-items:center; flex-wrap:wrap; gap:5px; min-width:0; flex:1;">
+                            <span class="badge ${s.isRandomSeat ? "badge-random" : "badge-indigo"}">${esc(formatSeatLabel(s))}</span>
+                            <strong style="font-size:13px;">${esc(s.name)}</strong>
+                            <span class="badge badge-indigo">${esc(s.shift)}</span>
+                            ${getDueBadge(s)}
+                        </div>
+                        <button type="button" onclick="openRenewalModal(${s.id})" class="btn btn-success btn-xs" style="flex-shrink:0;">Renew</button>
                     </div>
                     <div class="date-meta-row">
                         <span class="date-chip-inline">+91 ${esc(s.phone)}</span>
@@ -3062,9 +3074,8 @@
                     </div>
                     ${s.remark ? `<div class="remark-note"><strong>Remark:</strong> ${esc(s.remark)}</div>` : ""}
                     <div class="action-row">
-                        <button type="button" onclick="openRenewalModal(${s.id})" class="btn btn-success btn-xs">Renew</button>
                         <a href="${buildWhatsAppReminderUrl(s)}" target="_blank" rel="noopener noreferrer" class="btn btn-whatsapp btn-xs hindi-text">WhatsApp रिमाइंडर</a>
-                        <button type="button" onclick="openLatestReceiptForStudent(${s.id})" class="btn btn-outline btn-xs">Receipt</button>
+                        <button type="button" onclick="openLatestReceiptForStudent(${s.id})" class="btn btn-soft-primary btn-xs">Receipt</button>
                         <button type="button" onclick="vacateStudentSeat(${s.id})" class="btn btn-danger-soft btn-xs">Close Admission</button>
                     </div>
                 </div>
@@ -4444,11 +4455,63 @@
             a.remove();
         }
 
-        function buildFastReceiptPdfWithLogo(JsPdfCtor, logoImgEl) {
-            const pdf = new JsPdfCtor({ orientation: "portrait", unit: "mm", format: "a5" });
-            const pageW = pdf.internal.pageSize.getWidth();
-            const margin = 10;
-            const boxW = pageW - margin * 2;
+        async function loadLogoDataUrlForPdf() {
+            const logoUrl = String(settings.logoDataUrl || "").trim();
+            if (!logoUrl) return null;
+            if (logoUrl.startsWith("data:image/")) return logoUrl;
+
+            // Try loading with crossOrigin="anonymous" first so canvas.toDataURL() succeeds
+            const tryCorsImage = () => new Promise((resolve) => {
+                const img = new Image();
+                img.crossOrigin = "anonymous";
+                const timer = setTimeout(() => resolve(null), 2200);
+                img.onload = () => {
+                    clearTimeout(timer);
+                    try {
+                        const c = document.createElement("canvas");
+                        c.width = Math.min(160, img.naturalWidth || 96);
+                        c.height = Math.min(160, img.naturalHeight || 96);
+                        const ctx = c.getContext("2d");
+                        if (!ctx) return resolve(null);
+                        ctx.drawImage(img, 0, 0, c.width, c.height);
+                        resolve(c.toDataURL("image/png"));
+                    } catch (_) {
+                        resolve(null);
+                    }
+                };
+                img.onerror = () => { clearTimeout(timer); resolve(null); };
+                img.src = logoUrl;
+            });
+
+            const directData = await tryCorsImage();
+            if (directData) return directData;
+
+            // Fallback: fetch blob directly if server permits CORS fetch
+            try {
+                const ctrl = new AbortController();
+                const t = setTimeout(() => ctrl.abort(), 2200);
+                const resp = await fetch(logoUrl, { mode: "cors", signal: ctrl.signal });
+                clearTimeout(t);
+                if (resp.ok) {
+                    const blob = await resp.blob();
+                    return await new Promise((resolve) => {
+                        const r = new FileReader();
+                        r.onloadend = () => resolve(typeof r.result === "string" ? r.result : null);
+                        r.onerror = () => resolve(null);
+                        r.readAsDataURL(blob);
+                    });
+                }
+            } catch (_) {}
+            return null;
+        }
+
+        function buildFastReceiptPdfWithLogo(JsPdfCtor, logoDataUrl) {
+            // Exact same A4 page & 0.733 card aspect ratio as RCP-1796608833946977.pdf
+            const pdf = new JsPdfCtor({ orientation: "portrait", unit: "mm", format: "a4" });
+            const pageW = pdf.internal.pageSize.getWidth();   // 210mm
+            const margin = 12;
+            const boxW = pageW - margin * 2;                  // 186mm
+            const cardH = Math.round(boxW / 0.733);           // ~254mm (exact same proportion as sample PDF)
 
             const safePdfText = (val) => String(val ?? "—")
                 .replace(/₹/g, "Rs. ")
@@ -4456,87 +4519,132 @@
                 .replace(/\s+/g, " ")
                 .trim() || "—";
 
-            pdf.setDrawColor(203, 213, 225);
-            pdf.setFillColor(248, 250, 252);
-            pdf.roundedRect(margin, margin, boxW, 185, 3, 3, "FD");
-
-            pdf.setFillColor(79, 70, 229);
-            pdf.roundedRect(margin + 5, margin + 5, boxW - 10, 24, 2, 2, "F");
-
-            let textStartX = margin + 9;
-            if (logoImgEl && logoImgEl.complete && logoImgEl.naturalWidth > 0) {
-                try {
-                    const c = document.createElement("canvas");
-                    c.width = Math.min(96, logoImgEl.naturalWidth);
-                    c.height = Math.min(96, logoImgEl.naturalHeight);
-                    const ctx = c.getContext("2d");
-                    if (ctx) {
-                        ctx.drawImage(logoImgEl, 0, 0, c.width, c.height);
-                        const dataUrl = c.toDataURL("image/png");
-                        pdf.addImage(dataUrl, "PNG", margin + 8, margin + 8, 16, 16);
-                        textStartX = margin + 27;
-                    }
-                } catch (_) {}
-            }
-
-            pdf.setTextColor(255, 255, 255);
-            pdf.setFont("helvetica", "bold");
-            pdf.setFontSize(12.5);
-            pdf.text(safePdfText(settings.libraryName || "My Library"), textStartX, margin + 15);
-
-            pdf.setFont("helvetica", "normal");
-            pdf.setFontSize(8);
-            const subLine = [settings.subtitle || "SELF-STUDY & READING HUB", settings.phone ? `Ph: ${settings.phone}` : ""]
-                .filter(Boolean).join(" | ");
-            pdf.text(safePdfText(subLine), textStartX, margin + 22);
-
-            pdf.setFont("helvetica", "bold");
-            pdf.setFontSize(8.5);
-            pdf.text("FEE RECEIPT", pageW - margin - 8, margin + 16, { align: "right" });
-
-            let y = margin + 37;
-            if (settings.address) {
-                pdf.setTextColor(71, 85, 105);
-                pdf.setFont("helvetica", "normal");
-                pdf.setFontSize(8.5);
-                pdf.text(`Address: ${safePdfText(settings.address)}`, margin + 7, y);
-                y += 6;
-            }
-
-            const rowEls = document.querySelectorAll("#receiptDetailLines .receipt-row");
-            rowEls.forEach((row, idx) => {
+            const rowEls = Array.from(document.querySelectorAll("#receiptDetailLines .receipt-row"));
+            const parsedRows = [];
+            rowEls.forEach((row) => {
                 const spans = row.querySelectorAll("span, strong");
-                if (spans.length < 2) return;
-                const label = safePdfText(spans[0].textContent);
-                const val = safePdfText(spans[1].textContent);
-
-                if (idx % 2 === 0) {
-                    pdf.setFillColor(241, 245, 249);
-                    pdf.rect(margin + 5, y - 4, boxW - 10, 8, "F");
+                if (spans.length >= 2) {
+                    parsedRows.push({
+                        label: safePdfText(spans[0].textContent),
+                        val: safePdfText(spans[1].textContent),
+                        isEmerald: spans[1].classList.contains("text-emerald"),
+                        isAmber: spans[1].classList.contains("text-amber")
+                    });
                 }
-
-                pdf.setFont("helvetica", "normal");
-                pdf.setTextColor(71, 85, 105);
-                pdf.setFontSize(9.5);
-                pdf.text(label, margin + 8, y + 1);
-
-                pdf.setFont("helvetica", "bold");
-                pdf.setTextColor(15, 23, 42);
-                pdf.text(val, pageW - margin - 8, y + 1, { align: "right" });
-                y += 9;
             });
 
-            y += 4;
+            // Outer rounded receipt card matching sample PDF (#f1f5f9 fill, #cbd5e1 border)
             pdf.setDrawColor(203, 213, 225);
-            pdf.line(margin + 6, y, pageW - margin - 6, y);
-            y += 6;
+            pdf.setLineWidth(0.45);
+            pdf.setFillColor(241, 245, 249);
+            pdf.roundedRect(margin, margin, boxW, cardH, 5, 5, "FD");
+
+            // Top-left Logo Box (22x22mm rounded square)
+            const logoX = margin + 9;
+            const logoY = margin + 10;
+            const logoSize = 22;
+            if (logoDataUrl) {
+                try {
+                    pdf.setDrawColor(203, 213, 225);
+                    pdf.setFillColor(255, 255, 255);
+                    pdf.roundedRect(logoX, logoY, logoSize, logoSize, 4, 4, "FD");
+                    const imgFormat = logoDataUrl.startsWith("data:image/jpeg") ? "JPEG" : "PNG";
+                    pdf.addImage(logoDataUrl, imgFormat, logoX + 0.8, logoY + 0.8, logoSize - 1.6, logoSize - 1.6);
+                } catch (_) {
+                    logoDataUrl = null;
+                }
+            }
+            if (!logoDataUrl) {
+                pdf.setFillColor(67, 56, 202);
+                pdf.roundedRect(logoX, logoY, logoSize, logoSize, 4, 4, "F");
+                pdf.setTextColor(255, 255, 255);
+                pdf.setFont("helvetica", "bold");
+                pdf.setFontSize(13);
+                pdf.text(safePdfText(getInitials(settings.libraryName)), logoX + logoSize / 2, logoY + 13.8, { align: "center" });
+            }
+
+            // Library Name, Address & Contact beside Logo
+            const brandX = logoX + logoSize + 7;
+            pdf.setTextColor(15, 23, 42);
             pdf.setFont("helvetica", "bold");
-            pdf.setFontSize(8.5);
-            pdf.setTextColor(79, 70, 229);
-            pdf.text(`UPI ID: ${safePdfText(settings.upiId)}`, margin + 7, y);
-            pdf.setFont("helvetica", "normal");
+            pdf.setFontSize(16);
+            pdf.text(safePdfText(settings.libraryName || "My Library"), brandX, margin + 16.5);
+
+            let metaY = margin + 23.5;
             pdf.setTextColor(100, 116, 139);
-            pdf.text("Thank You!", pageW - margin - 7, y, { align: "right" });
+            pdf.setFont("helvetica", "normal");
+            pdf.setFontSize(11);
+            if (settings.address) {
+                pdf.text(safePdfText(settings.address), brandX, metaY);
+                metaY += 6.2;
+            }
+            const contactLine = [`UPI: ${settings.upiId}`, settings.phone ? `Ph: ${settings.phone}` : ""]
+                .filter(Boolean).join("  |  ");
+            pdf.text(safePdfText(contactLine), brandX, metaY);
+
+            // Top-right green RECEIPT pill badge
+            const badgeW = 30;
+            const badgeH = 9.5;
+            const badgeX = pageW - margin - 9 - badgeW;
+            const badgeY = margin + 9.5;
+            pdf.setFillColor(240, 253, 244);
+            pdf.setDrawColor(134, 239, 172);
+            pdf.roundedRect(badgeX, badgeY, badgeW, badgeH, 4.5, 4.5, "FD");
+            pdf.setTextColor(22, 101, 52);
+            pdf.setFont("helvetica", "bold");
+            pdf.setFontSize(10);
+            pdf.text("RECEIPT", badgeX + badgeW / 2, badgeY + 6.4, { align: "center" });
+
+            // Dashed divider below header
+            const headDivY = margin + 42;
+            pdf.setDrawColor(203, 213, 225);
+            pdf.setLineDashPattern([2, 2], 0);
+            pdf.line(margin + 9, headDivY, pageW - margin - 9, headDivY);
+            pdf.setLineDashPattern([], 0);
+
+            // Spread rows evenly to match the exact vertical rhythm of sample PDF
+            const rowsTop = headDivY + 13;
+            const footDivY = margin + cardH - 20;
+            const availH = Math.max(110, footDivY - rowsTop - 4);
+            const step = parsedRows.length > 1 ? Math.min(15.5, availH / parsedRows.length) : 14;
+
+            let y = rowsTop;
+            parsedRows.forEach((r) => {
+                pdf.setFont("helvetica", "normal");
+                pdf.setTextColor(30, 41, 59);
+                pdf.setFontSize(12.5);
+                pdf.text(r.label, margin + 9, y);
+
+                const isBoldVal = /Receipt No|Student|Seating|Amount Paid|Pending Due|Payment Mode|Next Due/i.test(r.label);
+                pdf.setFont("helvetica", isBoldVal ? "bold" : "normal");
+                if (r.isEmerald) {
+                    pdf.setTextColor(22, 163, 74);
+                } else if (r.isAmber) {
+                    pdf.setTextColor(217, 119, 6);
+                } else {
+                    pdf.setTextColor(15, 23, 42);
+                }
+                pdf.text(r.val, pageW - margin - 9, y, { align: "right" });
+                y += step;
+            });
+
+            // Dashed divider above footer
+            pdf.setDrawColor(203, 213, 225);
+            pdf.setLineDashPattern([2, 2], 0);
+            pdf.line(margin + 9, footDivY, pageW - margin - 9, footDivY);
+            pdf.setLineDashPattern([], 0);
+
+            // Footer row
+            const footTextY = footDivY + 11.5;
+            pdf.setFont("helvetica", "normal");
+            pdf.setFontSize(11);
+            pdf.setTextColor(100, 116, 139);
+            const leftFoot = settings.phone ? `${settings.libraryName} (${settings.phone})` : settings.libraryName;
+            pdf.text(safePdfText(leftFoot), margin + 9, footTextY);
+
+            pdf.setFont("helvetica", "bold");
+            pdf.setTextColor(15, 23, 42);
+            pdf.text(`UPI: ${safePdfText(settings.upiId)}`, pageW - margin - 9, footTextY, { align: "right" });
 
             return pdf;
         }
@@ -4565,8 +4673,8 @@
                     throw new Error("PDF library load नहीं हुई।");
                 }
 
-                const logoImgEl = document.querySelector("#rcptLogoBadge img");
-                const pdf = buildFastReceiptPdfWithLogo(JsPdfCtor, logoImgEl);
+                const logoDataUrl = await loadLogoDataUrlForPdf();
+                const pdf = buildFastReceiptPdfWithLogo(JsPdfCtor, logoDataUrl);
                 const receiptText = document.getElementById("receiptDetailLines")?.textContent || "";
                 const receiptNo = (receiptText.match(/RCP-[A-Z0-9-]+/i) || ["Receipt"])[0];
 
